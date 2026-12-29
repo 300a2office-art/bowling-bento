@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>便當登記後台（餐飲組）</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif; background:#0d1b3e; color:#1c2340; }
+  .wrap { max-width:760px; margin:0 auto; padding:16px 14px 40px; }
+  header { text-align:center; color:#fff; padding:14px 8px 4px; }
+  header h1 { margin:4px 0; font-size:22px; }
+  header p { margin:0; color:#f5c542; font-size:13px; }
+  .card { background:#fff; border-radius:16px; padding:18px 16px; margin-top:16px; box-shadow:0 6px 24px rgba(0,0,0,.35); }
+  input[type=password] { width:100%; padding:12px; border:2px solid #d8dce8; border-radius:10px; font-size:16px; }
+  button { padding:12px 18px; border:0; border-radius:10px; background:#c0392b; color:#fff; font-size:16px; font-weight:700; cursor:pointer; }
+  button.ghost { background:#eef1f8; color:#1c2340; }
+  button:disabled { opacity:.55; }
+  .row { display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; }
+  table { width:100%; border-collapse:collapse; font-size:15px; }
+  th, td { padding:9px 8px; border-bottom:1px solid #e4e8f2; text-align:left; }
+  th { background:#f2f5fc; }
+  td.num, th.num { text-align:right; }
+  .big { font-size:18px; font-weight:700; }
+  .msg { margin-top:12px; padding:12px; border-radius:10px; display:none; }
+  .msg.err { display:block; background:#fdecec; border:1px solid #e63946; }
+  .msg.ok { display:block; background:#e8f8ee; border:1px solid #27ae60; }
+  .del { background:none; color:#c0392b; padding:4px 8px; font-size:14px; }
+  .ver { color:#888; font-size:12px; text-align:center; margin-top:14px; }
+  #panel { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🍱 便當登記後台</h1>
+    <p>餐飲組訂餐用・保齡球比賽工作人員</p>
+  </header>
+
+  <div class="card" id="login">
+    <p id="loginHint">請輸入管理密碼。</p>
+    <input type="password" id="pw" placeholder="管理密碼">
+    <div class="row"><button id="unlock">進入後台</button></div>
+    <div class="msg" id="loginMsg"></div>
+  </div>
+
+  <div id="panel">
+    <div class="card">
+      <div class="big" id="summaryTitle">訂購數量統計</div>
+      <p id="meta" style="color:#666;font-size:13px;margin:6px 0 10px"></p>
+      <table>
+        <thead><tr><th>套餐</th><th class="num">單價</th><th class="num">數量</th><th class="num">小計</th></tr></thead>
+        <tbody id="summaryBody"></tbody>
+      </table>
+      <div class="row">
+        <button id="reload">重新整理</button>
+        <button class="ghost" id="copy">複製訂餐清單</button>
+        <button class="ghost" id="csv">下載 CSV</button>
+      </div>
+      <div class="msg" id="panelMsg"></div>
+    </div>
+
+    <div class="card">
+      <div class="big">登記明細</div>
+      <table>
+        <thead><tr><th>姓名</th><th>組別</th><th>套餐</th><th>升級</th><th class="num">總價</th><th>備註</th><th></th></tr></thead>
+        <tbody id="listBody"></tbody>
+      </table>
+    </div>
+  </div>
+  <p class="ver">後台 v1</p>
+</div>
+
+<script src="config.js"></script>
+<script>
+let PW = "", ROWS = [];
+const $ = id => document.getElementById(id);
+function show(el, text, ok) { el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); }
+
+async function api(payload) {
+  const res = await fetch(API_URL, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(payload)
+  });
+  return res.json();
+}
+
+$("unlock").onclick = async () => {
+  const pw = $("pw").value.trim();
+  if (!pw) return show($("loginMsg"), "請輸入密碼。", false);
+  if (!API_URL) return show($("loginMsg"), "系統尚未開通（API 未設定）。", false);
+  $("unlock").disabled = true;
+  try {
+    let data = await api({ action: "list", password: pw });
+    if (!data.ok && data.error === "PASSWORD_NOT_SET") {
+      data = await api({ action: "setPassword", password: pw });
+      if (!data.ok) throw new Error(data.error || "設定失敗");
+      show($("loginMsg"), "已設定管理密碼，請再按一次進入後台。", true);
+      return;
+    }
+    if (!data.ok) throw new Error(data.error === "WRONG_PASSWORD" ? "密碼錯誤。" : (data.error || "讀取失敗"));
+    PW = pw; ROWS = data.rows;
+    $("login").style.display = "none";
+    $("panel").style.display = "block";
+    render();
+  } catch (e) {
+    show($("loginMsg"), e.message, false);
+  } finally { $("unlock").disabled = false; }
+};
+
+async function reload() {
+  const data = await api({ action: "list", password: PW });
+  if (!data.ok) return show($("panelMsg"), "讀取失敗：" + data.error, false);
+  ROWS = data.rows; render();
+}
+$("reload").onclick = reload;
+
+function render() {
+  const counts = {};
+  let upgradeCount = 0, grand = 0;
+  ROWS.forEach(r => {
+    counts[r.meal] = counts[r.meal] || { price: r.price, n: 0 };
+    counts[r.meal].n++;
+    if (r.upgrade) upgradeCount++;
+    grand += r.total;
+  });
+  const meals = Object.entries(counts).sort((a, b) => b[1].n - a[1].n);
+  let html = meals.map(([name, c]) =>
+    `<tr><td>${name}</td><td class="num">$${c.price}</td><td class="num"><b>${c.n}</b></td><td class="num">$${c.price * c.n}</td></tr>`).join("");
+  if (upgradeCount) html += `<tr><td>升級精緻大餐盒</td><td class="num">$45</td><td class="num"><b>${upgradeCount}</b></td><td class="num">$${45 * upgradeCount}</td></tr>`;
+  html += `<tr><td colspan="2"><b>合計 ${ROWS.length} 份</b></td><td></td><td class="num"><b>$${grand}</b></td></tr>`;
+  $("summaryBody").innerHTML = html || `<tr><td colspan="4">尚無登記</td></tr>`;
+  $("meta").textContent = `共 ${ROWS.length} 人登記・最後更新 ${new Date().toLocaleTimeString("zh-TW")}`;
+
+  $("listBody").innerHTML = ROWS.map(r =>
+    `<tr><td>${r.name}</td><td>${r.group}</td><td>${r.meal}</td><td>${r.upgrade ? "＋升級" : ""}</td><td class="num">$${r.total}</td><td>${r.note || ""}</td><td><button class="del" data-name="${r.name}">刪除</button></td></tr>`).join("");
+  document.querySelectorAll(".del").forEach(b => b.onclick = async () => {
+    if (!confirm(`確定刪除 ${b.dataset.name} 的登記？`)) return;
+    const data = await api({ action: "delete", password: PW, name: b.dataset.name });
+    if (data.ok) { show($("panelMsg"), "已刪除。", true); reload(); }
+    else show($("panelMsg"), "刪除失敗：" + data.error, false);
+  });
+}
+
+$("copy").onclick = async () => {
+  const counts = {};
+  let upgradeCount = 0, grand = 0;
+  ROWS.forEach(r => { counts[r.meal] = (counts[r.meal] || 0) + 1; if (r.upgrade) upgradeCount++; grand += r.total; });
+  const lines = ["保齡球比賽工作人員便當訂餐清單",
+    ...Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([n,c]) => `${n} x ${c}`)];
+  if (upgradeCount) lines.push(`升級精緻大餐盒 x ${upgradeCount}`);
+  lines.push(`合計 ${ROWS.length} 份，總金額 $${grand}`);
+  const notes = ROWS.filter(r => r.note).map(r => `${r.name}：${r.note}`);
+  if (notes.length) lines.push("備註：", ...notes);
+  await navigator.clipboard.writeText(lines.join("\n"));
+  show($("panelMsg"), "訂餐清單已複製，可直接貼給店家或 LINE 群組。", true);
+};
+
+$("csv").onclick = () => {
+  const csv = "姓名,組別,套餐,價格,升級大餐盒,總價,備註,登記時間\n" +
+    ROWS.map(r => [r.name, r.group, r.meal, r.price, r.upgrade ? "是" : "", r.total, r.note || "", r.time].join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" }));
+  a.download = "便當登記.csv"; a.click();
+};
+</script>
+</body>
+</html>
